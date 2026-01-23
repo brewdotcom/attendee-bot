@@ -86,11 +86,13 @@ def sync_bots_for_calendar_event(calendar_event: CalendarEvent):
 
 def enqueue_sync_calendar_task(calendar: Calendar):
     """Enqueue a sync calendar task for a calendar."""
+    logger.info(f"[CALENDAR SYNC] Enqueueing sync task for calendar {calendar.object_id} (id={calendar.id})")
     with transaction.atomic():
         calendar.sync_task_enqueued_at = timezone.now()
         calendar.sync_task_requested_at = None
         calendar.save()
-        sync_calendar.delay(calendar.id)
+        task = sync_calendar.delay(calendar.id)
+        logger.info(f"[CALENDAR SYNC] Task enqueued successfully for calendar {calendar.object_id}, task_id={task.id}, enqueued_at={calendar.sync_task_enqueued_at.isoformat()}")
 
 
 @shared_task(
@@ -101,15 +103,31 @@ def enqueue_sync_calendar_task(calendar: Calendar):
 )
 def sync_calendar(self, calendar_id):
     """Celery task to sync calendar events with a remote calendar."""
-    logger.info(f"Syncing calendar {calendar_id}")
-    calendar = Calendar.objects.get(id=calendar_id)
-    if calendar.platform == CalendarPlatform.GOOGLE:
-        sync_handler = GoogleCalendarSyncHandler(calendar_id)
-    elif calendar.platform == CalendarPlatform.MICROSOFT:
-        sync_handler = MicrosoftCalendarSyncHandler(calendar_id)
-    else:
-        raise ValueError(f"Unsupported calendar platform: {calendar.platform}")
-    return sync_handler.sync_events()
+    logger.info(f"[CALENDAR SYNC] Starting sync for calendar_id={calendar_id}, task_id={self.request.id}")
+    
+    try:
+        calendar = Calendar.objects.get(id=calendar_id)
+        logger.info(f"[CALENDAR SYNC] Calendar details - object_id={calendar.object_id}, platform={calendar.platform}, state={calendar.state}")
+        
+        if calendar.platform == CalendarPlatform.GOOGLE:
+            logger.info(f"[CALENDAR SYNC] Using GoogleCalendarSyncHandler for calendar {calendar.object_id}")
+            sync_handler = GoogleCalendarSyncHandler(calendar_id)
+        elif calendar.platform == CalendarPlatform.MICROSOFT:
+            logger.info(f"[CALENDAR SYNC] Using MicrosoftCalendarSyncHandler for calendar {calendar.object_id}")
+            sync_handler = MicrosoftCalendarSyncHandler(calendar_id)
+        else:
+            raise ValueError(f"Unsupported calendar platform: {calendar.platform}")
+        
+        result = sync_handler.sync_events()
+        logger.info(f"[CALENDAR SYNC] Sync completed successfully for calendar {calendar.object_id}: {result}")
+        return result
+        
+    except Calendar.DoesNotExist:
+        logger.error(f"[CALENDAR SYNC] Calendar with id={calendar_id} not found")
+        raise
+    except Exception as e:
+        logger.exception(f"[CALENDAR SYNC] Sync failed for calendar_id={calendar_id}: {type(e).__name__}: {str(e)}")
+        raise
 
 
 class CalendarAPIError(Exception):
@@ -268,11 +286,16 @@ class CalendarSyncHandler:
 
                 logger.info(f"Calendar sync completed successfully: {sync_results}")
 
-                trigger_webhook(
-                    webhook_trigger_type=WebhookTriggerTypes.CALENDAR_EVENTS_UPDATE,
-                    calendar=self.calendar,
-                    payload=calendar_webhook_payload(self.calendar),
-                )
+                # Only trigger webhook if there were actual changes
+                if created_count > 0 or updated_count > 0 or deleted_count > 0:
+                    logger.info(f"Calendar events changed (created: {created_count}, updated: {updated_count}, deleted: {deleted_count}), triggering webhook for calendar {self.calendar.object_id}")
+                    trigger_webhook(
+                        webhook_trigger_type=WebhookTriggerTypes.CALENDAR_EVENTS_UPDATE,
+                        calendar=self.calendar,
+                        payload=calendar_webhook_payload(self.calendar, sync_results),
+                    )
+                else:
+                    logger.info(f"No calendar event changes detected, skipping webhook for calendar {self.calendar.object_id}")
 
                 return sync_results
 

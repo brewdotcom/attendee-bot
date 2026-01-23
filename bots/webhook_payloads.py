@@ -21,14 +21,22 @@ def participant_event_webhook_payload(participant_event):
     return ParticipantEventSerializer(participant_event).data
 
 
-def calendar_webhook_payload(calendar):
+def calendar_webhook_payload(calendar, sync_results=None):
     serialized_calendar = CalendarSerializer(calendar).data
-    return {
+    payload = {
         "state": serialized_calendar["state"],
         "connection_failure_data": serialized_calendar["connection_failure_data"],
         "last_successful_sync_at": serialized_calendar["last_successful_sync_at"],
         "last_attempted_sync_at": serialized_calendar["last_attempted_sync_at"],
     }
+    
+    # Include change counts if provided
+    if sync_results:
+        payload["created_count"] = sync_results.get("created_count", 0)
+        payload["updated_count"] = sync_results.get("updated_count", 0)
+        payload["deleted_count"] = sync_results.get("deleted_count", 0)
+    
+    return payload
 
 
 def zoom_oauth_connection_webhook_payload(zoom_oauth_connection):

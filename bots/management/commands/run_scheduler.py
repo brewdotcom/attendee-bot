@@ -78,22 +78,33 @@ class Command(BaseCommand):
     def _run_periodic_calendar_syncs(self):
         """
         Run periodic calendar syncs.
-        Launch sync tasks for calendars that haven't had a sync task enqueued in the last 30 minutes.
+        Launch sync tasks for calendars that haven't had a sync task enqueued in the last 3 minutes.
         """
         now = timezone.now()
-        cutoff_time = now - timezone.timedelta(minutes=30)
+        cutoff_time = now - timezone.timedelta(minutes=3)
 
-        # Find connected calendars that haven't had a sync task enqueued in the last 30 minutes
+        log.info("Starting periodic calendar sync check at %s (cutoff time: %s)", now.isoformat(), cutoff_time.isoformat())
+
+        # Find connected calendars that haven't had a sync task enqueued in the last 3 minutes
         calendars = Calendar.objects.filter(
             state=CalendarStates.CONNECTED,
         ).filter(Q(sync_task_enqueued_at__isnull=True) | Q(sync_task_enqueued_at__lte=cutoff_time) | Q(sync_task_requested_at__isnull=False))
 
+        log.info("Found %d calendars to sync", len(calendars))
+
         for calendar in calendars:
             last_enqueued = calendar.sync_task_enqueued_at.isoformat() if calendar.sync_task_enqueued_at else "never"
-            log.info("Launching calendar sync for calendar %s (last enqueued: %s)", calendar.object_id, last_enqueued)
+            sync_requested = calendar.sync_task_requested_at.isoformat() if calendar.sync_task_requested_at else "never"
+            log.info(
+                "Launching calendar sync for calendar %s (object_id: %s, last_enqueued: %s, sync_requested: %s)",
+                calendar.id,
+                calendar.object_id,
+                last_enqueued,
+                sync_requested
+            )
             enqueue_sync_calendar_task(calendar)
 
-        log.info("Launched %d calendar sync tasks", len(calendars))
+        log.info("Completed periodic calendar sync check - launched %d calendar sync tasks", len(calendars))
 
     def _run_periodic_zoom_oauth_connection_token_refreshs(self):
         """
